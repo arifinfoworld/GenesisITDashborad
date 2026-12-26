@@ -1,0 +1,4 @@
+http://localhost:3000/settings/alert-rules
+
+Email: admin@example.com
+Password: ChangeMe123!

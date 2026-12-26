@@ -1,0 +1,1225 @@
+{
+  "name": "Zabbix Events - Notify, Advise and Escalate",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "zabbix-events",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "c1aa02db-b470-4d61-8107-8cb7768e4846",
+      "name": "Zabbix webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "zabbix-events"
+    },
+    {
+      "parameters": {
+        "jsCode": "const request = $json;\nconst headers = request.headers ?? {};\nconst supplied = String(headers.authorization ?? headers.Authorization ?? '');\nconst expected = `Bearer ${$env.ZABBIX_WEBHOOK_TOKEN ?? ''}`;\nconst raw = request.body ?? request;\nconst payload = typeof raw === 'string' ? JSON.parse(raw) : raw;\nconst authorized = Boolean($env.ZABBIX_WEBHOOK_TOKEN) && supplied === expected;\nconst required = ['event_id', 'event_status', 'host', 'problem'];\nconst valid = payload && required.every((key) => payload[key] !== undefined && payload[key] !== '');\n\nif (!authorized || !valid) {\n  return [{ json: { authorized: false } }];\n}\n\nconst severityMap = {\n  '0': 'Not classified',\n  '1': 'Information',\n  '2': 'Warning',\n  '3': 'Average',\n  '4': 'High',\n  '5': 'Critical',\n  'not classified': 'Not classified',\n  information: 'Information',\n  warning: 'Warning',\n  average: 'Average',\n  high: 'High',\n  disaster: 'Critical',\n  critical: 'Critical'\n};\nconst rawStatus = String(payload.event_status).toUpperCase();\nconst status = ['OK', 'RECOVERY', 'RESOLVED', '0'].includes(rawStatus) ? 'RECOVERY' : 'PROBLEM';\nconst rawSeverity = String(payload.severity ?? '0').toLowerCase();\nlet eventTime = String(payload.event_time ?? '');\nif (/^\\d+$/.test(eventTime)) eventTime = new Date(Number(eventTime) * 1000).toISOString();\nelse if (!eventTime || Number.isNaN(Date.parse(eventTime))) eventTime = new Date().toISOString();\n\nreturn [{\n  json: {\n    authorized: true,\n    event_id: String(payload.event_id),\n    trigger_id: String(payload.trigger_id ?? ''),\n    item_id: String(payload.item_id ?? ''),\n    status,\n    severity: severityMap[rawSeverity] ?? 'Not classified',\n    host: String(payload.host),\n    ip: String(payload.ip ?? ''),\n    problem: String(payload.problem),\n    current_value: String(payload.current_value ?? 'Not provided'),\n    event_time: eventTime,\n    event_url: String(payload.event_url ?? '')\n  }\n}];"
+      },
+      "id": "f3b37a97-d2ca-4294-9a89-7c7843c50b60",
+      "name": "Authenticate and normalize",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: $json.authorized, duplicate: $json.authorized && !$json.is_new }) }}",
+        "options": {
+          "responseCode": "={{ $json.authorized ? 202 : 401 }}"
+        }
+      },
+      "id": "c5723e20-1c27-4524-9bf0-08c44f53c294",
+      "name": "Acknowledge persisted event",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f828f76b-6451-4d6c-8579-7c7482a6aeb5",
+              "leftValue": "={{ $json.authorized }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "fbf319b1-d7f1-42b0-802f-a24e21c517d8",
+      "name": "Authorized?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "3d305f7b-8bc3-43c2-9f22-743b7569ac2a",
+              "leftValue": "={{ $json.is_new }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a9a646dd-c266-4f4d-87d1-f48b6501a860",
+      "name": "New event?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        20
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const event = $json;\nconst groupKey = JSON.stringify([event.status, event.host, event.trigger_id || event.problem, event.severity]);\nreturn [{ json: { ...event, group_key: groupKey, payload_json: JSON.stringify(event) } }];"
+      },
+      "id": "aaac8e95-2b47-48c8-9d8b-700f6101c953",
+      "name": "Deduplicate and stage group",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "WITH expired AS (DELETE FROM public.zabbix_alert_dedup WHERE seen_at < clock_timestamp() - interval '24 hours' AND (event_id, event_status) <> ($1, $2) RETURNING event_id), accepted AS (INSERT INTO public.zabbix_alert_dedup (event_id, event_status) VALUES ($1, $2) ON CONFLICT (event_id, event_status) DO UPDATE SET seen_at = clock_timestamp() WHERE public.zabbix_alert_dedup.seen_at < clock_timestamp() - interval '24 hours' RETURNING event_id, event_status), queued AS (INSERT INTO public.zabbix_alert_events (event_id, event_status, group_key, payload) SELECT $1, $2, $3, $4::jsonb FROM accepted RETURNING group_key, received_at) SELECT $5::boolean AS authorized, EXISTS (SELECT 1 FROM queued) AS is_new, (SELECT group_key FROM queued) AS group_key, (SELECT received_at FROM queued) AS received_at;",
+        "options": {
+          "queryReplacement": "={{ [$json.event_id, $json.status, $json.group_key, $json.payload_json, $json.authorized] }}"
+        }
+      },
+      "id": "df1f6b8b-1b23-4efb-8173-3cfa2aadf011",
+      "name": "Persist event and deduplicate",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1100,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 30,
+        "unit": "seconds"
+      },
+      "id": "f65d3db9-7244-4992-9816-b2cbf80cc3b3",
+      "name": "Group for 30 seconds",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1320,
+        -100
+      ],
+      "webhookId": "zabbix-group-window"
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "WITH picked AS (SELECT event_id, event_status FROM public.zabbix_alert_events WHERE group_key = $1 AND received_at <= $2::timestamptz + interval '30 seconds' ORDER BY received_at FOR UPDATE), removed AS (DELETE FROM public.zabbix_alert_events AS queued USING picked WHERE queued.event_id = picked.event_id AND queued.event_status = picked.event_status RETURNING queued.payload) SELECT COALESCE(jsonb_agg(payload), '[]'::jsonb) AS alerts FROM removed;",
+        "options": {
+          "queryReplacement": "={{ [$json.group_key, $json.received_at] }}"
+        }
+      },
+      "id": "5959bbac-3b4e-4128-b704-4d19be5d5731",
+      "name": "Drain related alerts",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1540,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "let events = $json.alerts;\nif (typeof events === 'string') {\n  try { events = JSON.parse(events); } catch { return []; }\n}\nif (!Array.isArray(events) || events.length === 0) return [];\nconst latest = events[events.length - 1];\nconst escapeHtml = (value) => String(value).replace(/[&<>\\\"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\\\"': '&quot;', \"'\": '&#39;' }[char]));\nconst ids = [...new Set(events.map((event) => event.event_id))];\nconst related = ids.length > 1 ? ` <b>Related events:</b> ${ids.length} (IDs ${ids.map(escapeHtml).join(', ')})` : '';\nconst title = latest.status === 'RECOVERY' ? 'RECOVERY' : latest.severity.toUpperCase();\nconst message = `<b>${title}: ${escapeHtml(latest.problem)}</b>\\n<b>Host:</b> ${escapeHtml(latest.host)}\\n<b>IP:</b> ${escapeHtml(latest.ip || 'Not provided')}\\n<b>Severity:</b> ${escapeHtml(latest.severity)}\\n<b>Current value:</b> ${escapeHtml(latest.current_value)}\\n<b>Time:</b> ${escapeHtml(latest.event_time)}\\n<b>Event ID:</b> ${escapeHtml(latest.event_id)}${related}${latest.event_url ? `\\n<a href=\\\"${escapeHtml(latest.event_url)}\\\">Open in Zabbix</a>` : ''}`;\nreturn [{ json: { ...latest, related_event_ids: ids, related_count: ids.length, message, subject: `[${title}] ${latest.problem} - ${latest.host}` } }];"
+      },
+      "id": "3a673865-6d51-49ed-8aaf-536c9c7bc774",
+      "name": "Flush grouped alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "4b9d1c17-17c5-430d-8ea4-e6e07d8b4e17",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "RECOVERY",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "5087086b-1238-40a1-a8fc-df95622b1fb0",
+      "name": "Recovery?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1560,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{$env.TELEGRAM_BOT_TOKEN}}/sendMessage",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { chat_id: $env.TELEGRAM_CHAT_ID, text: $json.message, parse_mode: 'HTML', disable_web_page_preview: true } }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "b9de0cdb-4a2d-4987-8f77-f88c676de953",
+      "name": "Telegram recovery",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1790,
+        -360
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "5e8fdcdb-a8ec-4dca-a13b-278ee3638208",
+              "leftValue": "={{ ['Warning', 'Average'].includes($json.severity) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a0b26046-1d3d-4c5a-b832-3d5db98ed068",
+      "name": "Warning severity?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2020,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.resend.com/emails",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.RESEND_API_KEY}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { from: $env.ALERT_EMAIL_FROM, to: [$env.ALERT_EMAIL_TO], subject: $json.subject, html: `<div style=\\\"font-family:Arial,sans-serif;background:#111827;color:#e5e7eb;padding:24px\\\"><h2 style=\\\"color:#34d399\\\">Infrastructure recovery</h2><p>${$json.message.replace(/\\n/g, '<br>')}</p></div>` } }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "2e0fc41b-7f6f-4f3d-b13c-04ec1a284634",
+      "name": "Email recovery",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1790,
+        -240
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "401fc029-b00c-420b-99d1-bbb314977dc8",
+              "leftValue": "={{ ['High', 'Critical'].includes($json.severity) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "84ecfc32-97b8-42f8-a9e1-9c9596b617fe",
+      "name": "High or critical?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1790,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{$env.TELEGRAM_BOT_TOKEN}}/sendMessage",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { chat_id: $env.TELEGRAM_CHAT_ID, text: $json.message, parse_mode: 'HTML', disable_web_page_preview: true } }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "6722b7f2-487c-417d-a8d1-c662e3d73890",
+      "name": "Telegram urgent alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2030,
+        -80
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.resend.com/emails",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.RESEND_API_KEY}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { from: $env.ALERT_EMAIL_FROM, to: [$env.ALERT_EMAIL_TO], subject: $json.subject, html: `<div style=\\\"font-family:Arial,sans-serif;background:#111827;color:#e5e7eb;padding:24px\\\"><h2 style=\\\"color:#f87171\\\">Infrastructure alert</h2><p>${$json.message.replace(/\\n/g, '<br>')}</p></div>` } }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "f09ee5b1-8275-4e8d-a17a-bdf079bc7ac2",
+      "name": "Email urgent alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2030,
+        40
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "1915ab2e-8e02-4fc6-9e53-a384cd5752d2",
+              "leftValue": "={{ Boolean($json.item_id) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "2c7ee9ea-9667-4558-8da5-d63d376b1c01",
+      "name": "Has item for recent metrics?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2030,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://zabbix-web:8080/api_jsonrpc.php",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.ZABBIX_API_TOKEN}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { jsonrpc: '2.0', method: 'history.get', params: { output: ['clock', 'value'], history: 0, itemids: [$json.item_id], time_from: Math.floor(Date.now() / 1000) - 900, time_till: Math.floor(Date.now() / 1000), sortfield: 'clock', sortorder: 'DESC', limit: 30 }, id: JSON.stringify($json) } }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "e004969c-8a5c-4a16-97b1-333407c56b16",
+      "name": "Fetch recent Zabbix metrics",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2260,
+        160
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "let context;\ntry { context = JSON.parse(String($json.id)); } catch { return []; }\nconst metrics = Array.isArray($json.result) ? $json.result : [];\nreturn [{ json: { ...context, recent_metrics: metrics } }];"
+      },
+      "id": "3b809a7c-9d2a-4a31-9cb8-2b39f65ff4b3",
+      "name": "Attach recent metrics",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2490,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { ...$json, recent_metrics: [] } }];"
+      },
+      "id": "a11b49f3-aad9-4c46-9e72-79ed488c8ad9",
+      "name": "No item history available",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2260,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const event = $json;\nconst redact = (value) => {\n  let text = String(value ?? '');\n  if (event.host) text = text.split(event.host).join('[HOST]');\n  if (event.ip) text = text.split(event.ip).join('[IP]');\n  text = text.replace(/\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b/g, '[IP]');\n  text = text.replace(/(?<![a-f0-9:])(?:(?:[a-f0-9]{1,4}:){1,7}(?::[a-f0-9]{0,4})?|::(?:[a-f0-9]{1,4}:?){0,7})(?![a-f0-9:])/gi, '[IP]');\n  text = text.replace(/\\b(password|token|secret|api[_-]?key)\\s*[:=]\\s*[^\\s,;]+/gi, '$1=[REDACTED]');\n  return text;\n};\nconst metrics = (event.recent_metrics ?? []).map((sample) => ({\n  time: new Date(Number(sample.clock) * 1000).toISOString(),\n  value: redact(sample.value)\n}));\nreturn [{ json: {\n  ai_prompt: `Analyze this infrastructure alert as advice only. Do not execute commands or claim that any action was taken. Return concise sections: likely causes, checks to perform, and suggested fixes. Hostnames and IPs are masked.\\nSeverity: ${redact(event.severity)}\\nProblem: ${redact(event.problem)}\\nCurrent value: ${redact(event.current_value)}\\nTime: ${redact(event.event_time)}\\nRecent metric samples (last 15 minutes): ${JSON.stringify(metrics)}`\n} }];"
+      },
+      "id": "c7ab8e2c-12b9-42ea-99d2-51f014082435",
+      "name": "Mask data and prepare AI advice",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2720,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "496b25c4-e744-401a-8fd5-b8e43cbe62f9",
+              "leftValue": "={{ Boolean($env.AI_API_KEY) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "8ac4bc62-72de-4e02-b78b-4dc37783e141",
+      "name": "AI configured?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2950,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.AI_API_URL}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.AI_API_KEY}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { model: $env.AI_MODEL, messages: [{ role: 'system', content: 'You provide advisory infrastructure incident analysis only. Never run commands or claim actions were executed.' }, { role: 'user', content: $json.ai_prompt }], temperature: 0.2 } }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "770df13c-8935-4eef-8aad-c18bfe8370aa",
+      "name": "Request AI advisory",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3180,
+        160
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const advice = $json.choices?.[0]?.message?.content;\nif (!advice || $json.error) return [];\nconst html = String(advice).replace(/[&<>\\\"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\\\"': '&quot;', \"'\": '&#39;' }[char])).replace(/\\n/g, '<br>');\nreturn [{ json: { subject: 'AI advisory for infrastructure alert', html: `<div style=\\\"font-family:Arial,sans-serif;background:#111827;color:#e5e7eb;padding:24px\\\"><h2>AI advisory (review before acting)</h2><p>${html}</p><p><em>Advice only. No commands were executed.</em></p></div>` } }];"
+      },
+      "id": "f34eb681-8031-4e59-9ef7-69ee2be06b96",
+      "name": "Format AI advisory",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3410,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.resend.com/emails",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.RESEND_API_KEY}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { from: $env.ALERT_EMAIL_FROM, to: [$env.ALERT_EMAIL_TO], subject: $json.subject, html: $json.html } }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "84b55a4f-3036-4dca-9c37-91446e614841",
+      "name": "Email AI advisory",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3640,
+        160
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ba8e53d6-84d4-48b3-a5ea-9c2c0f6a0ad4",
+              "leftValue": "={{ $json.severity }}",
+              "rightValue": "Critical",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "ef14a0bf-24be-402c-8536-f44c3ca8bdc9",
+      "name": "Critical for escalation?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2030,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 15,
+        "unit": "minutes"
+      },
+      "id": "9aa8a22e-9e94-4fee-b9d5-7db4d080d98a",
+      "name": "Wait 15 minutes for acknowledgement",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2030,
+        420
+      ],
+      "webhookId": "zabbix-acknowledgement-wait"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://zabbix-web:8080/api_jsonrpc.php",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.ZABBIX_API_TOKEN}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { jsonrpc: '2.0', method: 'event.get', params: { output: ['eventid', 'acknowledged', 'r_eventid'], eventids: [$json.event_id] }, id: JSON.stringify({ event_id: $json.event_id, host: $json.host, ip: $json.ip, problem: $json.problem, severity: $json.severity, current_value: $json.current_value, event_time: $json.event_time, related_count: $json.related_count, event_url: $json.event_url }) } }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "ea70e30a-792f-4ca7-9c6f-c8cd112c6741",
+      "name": "Check Zabbix acknowledgement",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2260,
+        420
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "28f4c20e-c567-4d18-8759-84ef73ff8cb4",
+              "leftValue": "={{ String($json.result?.[0]?.acknowledged) === '0' || $json.result?.[0]?.acknowledged === false }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            },
+            {
+              "id": "bd1287db-2909-4239-94e1-7f6dcb1d2b73",
+              "leftValue": "={{ String($json.result?.[0]?.r_eventid ?? '0') }}",
+              "rightValue": "0",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "06dcf1e4-e677-43c6-bc87-04eb67bba48a",
+      "name": "Still active and unacknowledged?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2490,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "let context;\ntry { context = JSON.parse(String($json.id)); } catch { return []; }\nconst event = Array.isArray($json.result) ? $json.result[0] : undefined;\nif (!event || (String(event.acknowledged) !== '0' && event.acknowledged !== false)) return [];\nconst escapeHtml = (value) => String(value).replace(/[&<>\\\"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\\\"': '&quot;', \"'\": '&#39;' }[char]));\nconst text = `<b>ESCALATION: unacknowledged after 15 minutes</b>\\n<b>Host:</b> ${escapeHtml(context.host)}\\n<b>IP:</b> ${escapeHtml(context.ip || 'Not provided')}\\n<b>Problem:</b> ${escapeHtml(context.problem)}\\n<b>Severity:</b> ${escapeHtml(context.severity)}\\n<b>Current value:</b> ${escapeHtml(context.current_value)}\\n<b>Time:</b> ${escapeHtml(context.event_time)}\\n<b>Event ID:</b> ${escapeHtml(context.event_id)}${context.event_url ? `\\n<a href=\\\"${escapeHtml(context.event_url)}\\\">Open in Zabbix</a>` : ''}`;\nreturn [{ json: { ...context, message: text, subject: `[ESCALATION] ${context.problem} - ${context.host}` } }];"
+      },
+      "id": "858be2c9-3554-4f66-9c2c-084b0102f513",
+      "name": "Prepare escalation if unacknowledged",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2490,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{$env.TELEGRAM_BOT_TOKEN}}/sendMessage",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { chat_id: $env.TELEGRAM_CHAT_ID, text: $json.message, parse_mode: 'HTML', disable_web_page_preview: true } }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "bd0ed98e-9d31-48e8-b1e6-3210cd72cacd",
+      "name": "Telegram escalation",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2720,
+        380
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.resend.com/emails",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.RESEND_API_KEY}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { from: $env.ALERT_EMAIL_FROM, to: [$env.ALERT_EMAIL_TO], subject: $json.subject, html: `<div style=\\\"font-family:Arial,sans-serif;background:#111827;color:#e5e7eb;padding:24px\\\"><h2 style=\\\"color:#f87171\\\">Unacknowledged critical alert</h2><p>${$json.message.replace(/\\n/g, '<br>')}</p></div>` } }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "a5bc551f-8f60-43aa-aed2-a2ee4cb5d7e5",
+      "name": "Email escalation",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2720,
+        500
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.resend.com/emails",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.RESEND_API_KEY}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { from: $env.ALERT_EMAIL_FROM, to: [$env.ALERT_EMAIL_TO], subject: $json.subject, html: `<div style=\\\"font-family:Arial,sans-serif;background:#111827;color:#e5e7eb;padding:24px\\\"><h2>Infrastructure warning</h2><p>${$json.message.replace(/\\n/g, '<br>')}</p></div>` } }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "42ee7593-8366-4946-8c34-35530a13bd6d",
+      "name": "Email warning",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2030,
+        40
+      ],
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Zabbix webhook": {
+      "main": [
+        [
+          {
+            "node": "Authenticate and normalize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Authenticate and normalize": {
+      "main": [
+        [
+          {
+            "node": "Authorized?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Acknowledge persisted event": {
+      "main": [
+        [
+          {
+            "node": "New event?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Authorized?": {
+      "main": [
+        [
+          {
+            "node": "Deduplicate and stage group",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Acknowledge persisted event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deduplicate and stage group": {
+      "main": [
+        [
+          {
+            "node": "Persist event and deduplicate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Persist event and deduplicate": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge persisted event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New event?": {
+      "main": [
+        [
+          {
+            "node": "Group for 30 seconds",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Group for 30 seconds": {
+      "main": [
+        [
+          {
+            "node": "Drain related alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Drain related alerts": {
+      "main": [
+        [
+          {
+            "node": "Flush grouped alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Flush grouped alert": {
+      "main": [
+        [
+          {
+            "node": "Recovery?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Recovery?": {
+      "main": [
+        [
+          {
+            "node": "Telegram recovery",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Email recovery",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "High or critical?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "High or critical?": {
+      "main": [
+        [
+          {
+            "node": "Telegram urgent alert",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Email urgent alert",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Has item for recent metrics?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Critical for escalation?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Warning severity?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Critical for escalation?": {
+      "main": [
+        [
+          {
+            "node": "Wait 15 minutes for acknowledgement",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Warning severity?": {
+      "main": [
+        [
+          {
+            "node": "Email warning",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Has item for recent metrics?": {
+      "main": [
+        [
+          {
+            "node": "Fetch recent Zabbix metrics",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No item history available",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch recent Zabbix metrics": {
+      "main": [
+        [
+          {
+            "node": "Attach recent metrics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach recent metrics": {
+      "main": [
+        [
+          {
+            "node": "Mask data and prepare AI advice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "No item history available": {
+      "main": [
+        [
+          {
+            "node": "Mask data and prepare AI advice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mask data and prepare AI advice": {
+      "main": [
+        [
+          {
+            "node": "AI configured?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI configured?": {
+      "main": [
+        [
+          {
+            "node": "Request AI advisory",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Request AI advisory": {
+      "main": [
+        [
+          {
+            "node": "Format AI advisory",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format AI advisory": {
+      "main": [
+        [
+          {
+            "node": "Email AI advisory",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 15 minutes for acknowledgement": {
+      "main": [
+        [
+          {
+            "node": "Check Zabbix acknowledgement",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Zabbix acknowledgement": {
+      "main": [
+        [
+          {
+            "node": "Still active and unacknowledged?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Still active and unacknowledged?": {
+      "main": [
+        [
+          {
+            "node": "Prepare escalation if unacknowledged",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Prepare escalation if unacknowledged": {
+      "main": [
+        [
+          {
+            "node": "Telegram escalation",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Email escalation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram recovery": {
+      "main": [
+        []
+      ]
+    },
+    "Email recovery": {
+      "main": [
+        []
+      ]
+    },
+    "Telegram urgent alert": {
+      "main": [
+        []
+      ]
+    },
+    "Email urgent alert": {
+      "main": [
+        []
+      ]
+    },
+    "Email warning": {
+      "main": [
+        []
+      ]
+    },
+    "Email AI advisory": {
+      "main": [
+        []
+      ]
+    },
+    "Telegram escalation": {
+      "main": [
+        []
+      ]
+    },
+    "Email escalation": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC",
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none"
+  },
+  "versionId": "d0cfc8a3-4f4d-45a1-8edc-7fe4c35d70bb",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

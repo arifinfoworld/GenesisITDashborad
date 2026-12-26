@@ -1,0 +1,4 @@
+{
+    "logline.captureTerminals": true,
+    "python.terminal.useEnvFile": true
+}

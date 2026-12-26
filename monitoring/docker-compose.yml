@@ -1,0 +1,155 @@
+name: ${COMPOSE_PROJECT_NAME:-it-monitoring}
+
+services:
+  zabbix-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${ZABBIX_DB_NAME:?Set ZABBIX_DB_NAME}
+      POSTGRES_USER: ${ZABBIX_DB_USER:?Set ZABBIX_DB_USER}
+      POSTGRES_PASSWORD: ${ZABBIX_DB_PASSWORD:?Set ZABBIX_DB_PASSWORD}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - zabbix_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - monitoring
+
+  zabbix-server:
+    image: zabbix/zabbix-server-pgsql:${ZABBIX_VERSION:-alpine-7.0-latest}
+    restart: unless-stopped
+    environment:
+      DB_SERVER_HOST: zabbix-db
+      POSTGRES_DB: ${ZABBIX_DB_NAME:?Set ZABBIX_DB_NAME}
+      POSTGRES_USER: ${ZABBIX_DB_USER:?Set ZABBIX_DB_USER}
+      POSTGRES_PASSWORD: ${ZABBIX_DB_PASSWORD:?Set ZABBIX_DB_PASSWORD}
+      TZ: ${TZ:-UTC}
+      ZBX_CACHESIZE: 256M
+      ZBX_HISTORYCACHESIZE: 64M
+      ZBX_TRENDCACHESIZE: 32M
+      ZBX_VMWARECACHESIZE: 64M
+      ZBX_STARTPOLLERS: 10
+      ZBX_STARTPINGERS: 5
+    ports:
+      - "${ZABBIX_SERVER_BIND_IP:-127.0.0.1}:10051:10051"
+    depends_on:
+      zabbix-db:
+        condition: service_healthy
+    networks:
+      - monitoring
+
+  zabbix-web:
+    image: zabbix/zabbix-web-nginx-pgsql:${ZABBIX_VERSION:-alpine-7.0-latest}
+    restart: unless-stopped
+    environment:
+      DB_SERVER_HOST: zabbix-db
+      POSTGRES_DB: ${ZABBIX_DB_NAME:?Set ZABBIX_DB_NAME}
+      POSTGRES_USER: ${ZABBIX_DB_USER:?Set ZABBIX_DB_USER}
+      POSTGRES_PASSWORD: ${ZABBIX_DB_PASSWORD:?Set ZABBIX_DB_PASSWORD}
+      ZBX_SERVER_HOST: zabbix-server
+      PHP_TZ: ${TZ:-UTC}
+      TZ: ${TZ:-UTC}
+    ports:
+      - "${MONITOR_BIND_IP:-127.0.0.1}:8080:8080"
+    depends_on:
+      zabbix-server:
+        condition: service_started
+    networks:
+      - monitoring
+
+  n8n-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${N8N_DB_NAME:?Set N8N_DB_NAME}
+      POSTGRES_USER: ${N8N_DB_USER:?Set N8N_DB_USER}
+      POSTGRES_PASSWORD: ${N8N_DB_PASSWORD:?Set N8N_DB_PASSWORD}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - n8n_db_data:/var/lib/postgresql/data
+      - ./postgres/10-monitoring-alerts.sql:/docker-entrypoint-initdb.d/10-monitoring-alerts.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - monitoring
+
+  n8n:
+    image: n8nio/n8n:${N8N_VERSION:-stable}
+    restart: unless-stopped
+    environment:
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: n8n-db
+      DB_POSTGRESDB_PORT: 5432
+      DB_POSTGRESDB_DATABASE: ${N8N_DB_NAME:?Set N8N_DB_NAME}
+      DB_POSTGRESDB_USER: ${N8N_DB_USER:?Set N8N_DB_USER}
+      DB_POSTGRESDB_PASSWORD: ${N8N_DB_PASSWORD:?Set N8N_DB_PASSWORD}
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?Set N8N_ENCRYPTION_KEY}
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
+      N8N_LOG_LEVEL: info
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: 168
+      ZABBIX_API_TOKEN: ${ZABBIX_API_TOKEN:?Set ZABBIX_API_TOKEN}
+      ZABBIX_WEBHOOK_TOKEN: ${ZABBIX_WEBHOOK_TOKEN:?Set ZABBIX_WEBHOOK_TOKEN}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      ALERT_EMAIL_FROM: ${ALERT_EMAIL_FROM:-}
+      ALERT_EMAIL_TO: ${ALERT_EMAIL_TO:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      AI_API_URL: ${AI_API_URL:-https://api.openai.com/v1/chat/completions}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-gpt-4o-mini}
+      GENERIC_TIMEZONE: ${TZ:-UTC}
+      TZ: ${TZ:-UTC}
+    ports:
+      - "${MONITOR_BIND_IP:-127.0.0.1}:5678:5678"
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./n8n/workflows:/opt/n8n-workflows:ro
+    depends_on:
+      n8n-db:
+        condition: service_healthy
+    networks:
+      - monitoring
+
+  grafana:
+    image: grafana/grafana:${GRAFANA_VERSION:-11.6.1}
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:?Set GRAFANA_ADMIN_USER}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_INSTALL_PLUGINS: alexanderzobnin-zabbix-app
+      ZABBIX_API_TOKEN: ${ZABBIX_API_TOKEN:?Set ZABBIX_API_TOKEN}
+      TZ: ${TZ:-UTC}
+    ports:
+      - "${MONITOR_BIND_IP:-127.0.0.1}:3001:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      zabbix-web:
+        condition: service_started
+    networks:
+      - monitoring
+
+volumes:
+  zabbix_db_data:
+  n8n_db_data:
+  n8n_data:
+  grafana_data:
+
+networks:
+  monitoring:
+    driver: bridge

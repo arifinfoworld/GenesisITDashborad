@@ -1,0 +1,227 @@
+{
+  "name": "Zabbix Daily and Weekly HTML Reports",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * *"
+            }
+          ]
+        }
+      },
+      "id": "daa95dd9-bd27-4e5e-9879-8c82cc783c4a",
+      "name": "Daily at 08:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * 1"
+            }
+          ]
+        }
+      },
+      "id": "8f7416c0-ecfd-4263-a865-19743f550bea",
+      "name": "Monday at 08:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const end = Math.floor(Date.now() / 1000);\nreturn [{ json: { report: 'Daily', time_from: end - 86400, time_till: end } }];"
+      },
+      "id": "34b87652-a391-4ccc-a6f5-2bc3a16d8598",
+      "name": "Daily report window",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const end = Math.floor(Date.now() / 1000);\nreturn [{ json: { report: 'Weekly', time_from: end - 604800, time_till: end } }];"
+      },
+      "id": "cedb36b7-d70a-4652-9176-7fa60b932b6a",
+      "name": "Weekly report window",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://zabbix-web:8080/api_jsonrpc.php",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.ZABBIX_API_TOKEN}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { jsonrpc: '2.0', method: 'event.get', params: { output: ['eventid', 'name', 'severity', 'clock', 'acknowledged'], selectHosts: ['host', 'name'], source: 0, object: 0, value: 1, time_from: $json.time_from, time_till: $json.time_till, sortfield: 'clock', sortorder: 'DESC', limit: 500 }, id: JSON.stringify({ report: $json.report, time_from: $json.time_from, time_till: $json.time_till }) } }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "b9e8d0b1-35a6-42ed-a7a2-cb60f668b1c2",
+      "name": "Fetch Zabbix problem events",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        460,
+        110
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "let context;\ntry { context = JSON.parse(String($json.id)); } catch { throw new Error('Zabbix report context was missing from the API response'); }\nif ($json.error) throw new Error(`Zabbix API error: ${JSON.stringify($json.error)}`);\nconst events = Array.isArray($json.result) ? $json.result : [];\nconst severityNames = ['Not classified', 'Information', 'Warning', 'Average', 'High', 'Critical'];\nconst counts = severityNames.map((name, severity) => ({ name, count: events.filter((event) => Number(event.severity) === severity).length }));\nconst escapeHtml = (value) => String(value ?? '').replace(/[&<>\\\"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\\\"': '&quot;', \"'\": '&#39;' }[char]));\nconst rows = events.slice(0, 100).map((event) => {\n  const host = event.hosts?.[0]?.name ?? event.hosts?.[0]?.host ?? 'Unknown';\n  const time = new Date(Number(event.clock) * 1000).toISOString();\n  const severity = severityNames[Number(event.severity)] ?? 'Unknown';\n  const acknowledged = event.acknowledged === true || event.acknowledged === '1' ? 'Yes' : 'No';\n  return `<tr><td>${escapeHtml(time)}</td><td>${escapeHtml(host)}</td><td>${escapeHtml(severity)}</td><td>${escapeHtml(event.name)}</td><td>${escapeHtml(acknowledged)}</td><td>${escapeHtml(event.eventid)}</td></tr>`;\n}).join('');\nconst summary = counts.filter((entry) => entry.count > 0).map((entry) => `<li>${escapeHtml(entry.name)}: ${entry.count}</li>`).join('') || '<li>No problem events in this period.</li>';\nconst from = new Date(Number(context.time_from) * 1000).toISOString();\nconst till = new Date(Number(context.time_till) * 1000).toISOString();\nconst table = rows ? `<table style=\\\"border-collapse:collapse;width:100%\\\"><thead><tr>${['Time (UTC)', 'Host', 'Severity', 'Problem', 'Acknowledged', 'Event ID'].map((head) => `<th style=\\\"text-align:left;border-bottom:1px solid #475569;padding:8px\\\">${head}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table>` : '<p>No matching problem events.</p>';\nconst html = `<div style=\\\"font-family:Arial,sans-serif;background:#111827;color:#e5e7eb;padding:24px\\\"><h1>${escapeHtml(context.report)} infrastructure report</h1><p>Period: ${escapeHtml(from)} to ${escapeHtml(till)} (UTC)</p><p>Total problem events returned: ${events.length}${events.length === 500 ? ' (report is capped at 500 events)' : ''}</p><h2>By severity</h2><ul>${summary}</ul><h2>Recent events</h2>${table}</div>`;\nreturn [{ json: { subject: `${context.report} IT infrastructure report`, html } }];"
+      },
+      "id": "1c17e7dc-710a-4909-a89b-4fa2ad069d13",
+      "name": "Build HTML report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        700,
+        110
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.resend.com/emails",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.RESEND_API_KEY}}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { from: $env.ALERT_EMAIL_FROM, to: [$env.ALERT_EMAIL_TO], subject: $json.subject, html: $json.html } }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "3c6865a5-26a8-43dc-af4a-f31684dbc5b0",
+      "name": "Send HTML report",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        940,
+        110
+      ]
+    }
+  ],
+  "connections": {
+    "Daily at 08:00": {
+      "main": [
+        [
+          {
+            "node": "Daily report window",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Monday at 08:00": {
+      "main": [
+        [
+          {
+            "node": "Weekly report window",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Daily report window": {
+      "main": [
+        [
+          {
+            "node": "Fetch Zabbix problem events",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Weekly report window": {
+      "main": [
+        [
+          {
+            "node": "Fetch Zabbix problem events",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Zabbix problem events": {
+      "main": [
+        [
+          {
+            "node": "Build HTML report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build HTML report": {
+      "main": [
+        [
+          {
+            "node": "Send HTML report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send HTML report": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC",
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none"
+  },
+  "versionId": "c1aa02db-b470-4d61-8107-8cb7768e4846",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}
