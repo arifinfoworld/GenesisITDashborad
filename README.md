@@ -163,4 +163,5 @@ Open `http://localhost:3000`. To stop the stack, run `docker compose down`; add 
 3. Dashboard, capacity charts, and operational/settings module workspaces — implemented.
 4. End-to-end PostgreSQL/Docker verification remains to be run in an environment with Docker or a PostgreSQL service.
 #   G e n e s i s I T D a s h b o r a d  
+ #   G e n e s i s I T D a s h b o r a d  
  
